@@ -9,6 +9,7 @@ import {
 import { DownloadableMediaState } from '../src/app.dto';
 import {
   buildTVEpisodeWithoutTMDBMetadata,
+  isPostgresUniqueViolation,
   shouldKeepExistingActiveDownload,
 } from '../src/modules/library/library.service';
 import {
@@ -142,6 +143,14 @@ function testManualDownloadRetryKeepsActiveTorrent() {
 }
 
 testManualDownloadRetryKeepsActiveTorrent();
+
+function testDuplicateTrackedMovieDetection() {
+  assert.strictEqual(isPostgresUniqueViolation({ code: '23505' }), true);
+  assert.strictEqual(isPostgresUniqueViolation({ code: '23503' }), false);
+  assert.strictEqual(isPostgresUniqueViolation(new Error('network error')), false);
+}
+
+testDuplicateTrackedMovieDetection();
 
 function testMissingTMDBEpisodeMetadataDoesNotBreakEpisode() {
   const episode = {

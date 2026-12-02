@@ -57,6 +57,10 @@ export function shouldKeepExistingActiveDownload({
   );
 }
 
+export function isPostgresUniqueViolation(error: any) {
+  return error?.code === '23505';
+}
+
 export function buildTVEpisodeWithoutTMDBMetadata(tvEpisode: TVEpisode) {
   return {
     ...tvEpisode,
@@ -134,9 +138,38 @@ export class LibraryService {
 
   public async trackMovie(movieAttributes: DeepPartial<Movie>) {
     this.logger.info('track movie', { tmdbId: movieAttributes.tmdbId });
-    const movie = await this.movieDAO.save(movieAttributes);
-    await this.jobsService.startDownloadMovie(movie.id);
-    return movie;
+    const where = { tmdbId: movieAttributes.tmdbId };
+    const existingMovie = await this.movieDAO.findOne({ where });
+
+    if (existingMovie) {
+      this.logger.info('movie already tracked', {
+        movieId: existingMovie.id,
+        tmdbId: existingMovie.tmdbId,
+      });
+      return existingMovie;
+    }
+
+    try {
+      const movie = await this.movieDAO.save(movieAttributes);
+      await this.jobsService.startDownloadMovie(movie.id);
+      return movie;
+    } catch (error) {
+      // Two near-simultaneous requests can both pass the lookup. The unique
+      // TMDB constraint decides the winner; return its row instead of showing
+      // a database error to the user or starting a second download job.
+      if (isPostgresUniqueViolation(error)) {
+        const movie = await this.movieDAO.findOne({ where });
+        if (movie) {
+          this.logger.info('movie tracked by concurrent request', {
+            movieId: movie.id,
+            tmdbId: movie.tmdbId,
+          });
+          return movie;
+        }
+      }
+
+      throw error;
+    }
   }
 
   public async getMovies() {
