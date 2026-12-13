@@ -471,6 +471,15 @@ export class LibraryService {
       return;
     }
 
+    if (
+      replaceExisting &&
+      movie.state === DownloadableMediaState.DOWNLOADING &&
+      activeTorrent
+    ) {
+      await this.swapDownload(activeTorrent, jackettResult, manager!);
+      return;
+    }
+
     if (movie.state !== DownloadableMediaState.MISSING) {
       await this.removeMovie(
         { tmdbId: movie.tmdbId, softDelete: true },
@@ -507,6 +516,7 @@ export class LibraryService {
   public async downloadTVSeason(
     seasonId: number,
     jackettResult: JackettInput,
+    replaceExisting: boolean,
     @TransactionManager() manager: EntityManager | null
   ) {
     this.logger.info('start download tv season', { seasonId });
@@ -530,6 +540,7 @@ export class LibraryService {
     if (
       shouldKeepExistingActiveDownload({
         state: season.state,
+        replacementRequested: replaceExisting,
         transmissionTorrentExists: Boolean(activeTorrent),
       })
     ) {
@@ -537,6 +548,15 @@ export class LibraryService {
         seasonId,
         torrentId: activeTorrent?.id,
       });
+      return;
+    }
+
+    if (
+      replaceExisting &&
+      season.state === DownloadableMediaState.DOWNLOADING &&
+      activeTorrent
+    ) {
+      await this.swapDownload(activeTorrent, jackettResult, manager!);
       return;
     }
 
@@ -566,6 +586,7 @@ export class LibraryService {
   public async downloadTVEpisode(
     episodeId: number,
     jackettResult: JackettInput,
+    replaceExisting: boolean,
     @TransactionManager() manager: EntityManager | null
   ) {
     this.logger.info('start download tv episode', { episodeId });
@@ -587,6 +608,7 @@ export class LibraryService {
     if (
       shouldKeepExistingActiveDownload({
         state: episode.state,
+        replacementRequested: replaceExisting,
         transmissionTorrentExists: Boolean(activeTorrent),
       })
     ) {
@@ -594,6 +616,15 @@ export class LibraryService {
         episodeId,
         torrentId: activeTorrent?.id,
       });
+      return;
+    }
+
+    if (
+      replaceExisting &&
+      episode.state === DownloadableMediaState.DOWNLOADING &&
+      activeTorrent
+    ) {
+      await this.swapDownload(activeTorrent, jackettResult, manager!);
       return;
     }
 
@@ -810,6 +841,25 @@ export class LibraryService {
       },
     } as const;
 
+    const previous = await this.findActiveTorrentRecord({
+      manager: manager!,
+      resourceId: mediaId,
+      resourceType: mediaType,
+    });
+    const mediaDAO = {
+      [FileType.MOVIE]: MovieDAO,
+      [FileType.SEASON]: TVSeasonDAO,
+      [FileType.EPISODE]: TVEpisodeDAO,
+    }[mediaType];
+    if (
+      previous &&
+      (await manager!.getCustomRepository<any>(mediaDAO).findOneOrFail(mediaId)).state ===
+        DownloadableMediaState.DOWNLOADING
+    ) {
+      await this.swapTorrent(previous, torrent, baseOpts.torrentType, manager!);
+      return;
+    }
+
     if (mediaType === FileType.SEASON) {
       await this.replaceSeason(mediaId, manager!);
     }
@@ -834,6 +884,45 @@ export class LibraryService {
     });
   }
 
+  // Keep the existing association and episode states while swapping a live download.
+  private async swapDownload(
+    previous: Torrent,
+    selection: JackettInput,
+    manager: EntityManager
+  ) {
+    await this.swapTorrent(previous, selection.downloadLink, 'url', manager, selection);
+  }
+
+  private async swapTorrent(
+    previous: Torrent,
+    torrent: string,
+    torrentType: 'url' | 'base64',
+    manager: EntityManager,
+    selection?: JackettInput
+  ) {
+    const oldHash = previous.torrentHash;
+    const next = await this.transmissionService.addTorrent(
+      {
+        torrent,
+        torrentType,
+        torrentAttributes: {
+          id: previous.id,
+          resourceId: previous.resourceId,
+          resourceType: previous.resourceType,
+          quality: selection?.quality ?? 'unknown',
+          tag: selection?.tag ?? 'unknown',
+          completed: false,
+        },
+      },
+      manager
+    );
+
+    // Transmission returns the existing hash for duplicate submissions.
+    if (next.torrentHash.toLowerCase() !== oldHash.toLowerCase()) {
+      await this.transmissionService.removeTorrentAndFiles(oldHash);
+    }
+  }
+
   private async replaceSeason(seasonId: number, manager: EntityManager) {
     const tvSeasonDAO = manager!.getCustomRepository(TVSeasonDAO);
     const torrentDAO = manager!.getCustomRepository(TorrentDAO);
@@ -844,6 +933,14 @@ export class LibraryService {
       where: { id: seasonId },
       relations: ['episodes', 'episodes.files'],
     });
+
+    const oldSeasons = await torrentDAO.find({
+      where: { resourceId: seasonId, resourceType: FileType.SEASON },
+    });
+    await forEachSeries(oldSeasons, (old) =>
+      this.transmissionService.removeTorrentAndFiles(old.torrentHash)
+    );
+    await torrentDAO.remove(oldSeasons);
 
     if (tvSeason.state !== DownloadableMediaState.MISSING) {
       this.logger.info('tv season already download, removing existing files');
@@ -964,8 +1061,9 @@ export class LibraryService {
   }): Promise<Torrent | null> {
     const torrentDAO = manager.getCustomRepository(TorrentDAO);
     const torrent = await torrentDAO.findOne({
-      resourceId,
-      resourceType,
+      where: { resourceId, resourceType },
+      order: { id: 'DESC' },
+      lock: { mode: 'pessimistic_write' },
     });
 
     if (!torrent) {
@@ -973,8 +1071,11 @@ export class LibraryService {
     }
 
     const transmissionTorrent = await this.transmissionService
-      .getTorrent(torrent.torrentHash)
-      .catch(() => null);
+      .getTorrent(torrent.torrentHash);
+
+    if (!transmissionTorrent && !torrent.completed) {
+      await torrentDAO.remove(torrent);
+    }
 
     return transmissionTorrent ? torrent : null;
   }

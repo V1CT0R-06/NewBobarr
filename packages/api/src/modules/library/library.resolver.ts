@@ -127,7 +127,7 @@ export class LibraryResolver {
       .getOneOrFail();
 
     const [{ id: seasonId }] = seasons;
-    await this.libraryService.downloadTVSeason(seasonId, jackettResult, null);
+    await this.libraryService.downloadTVSeason(seasonId, jackettResult, true, null);
 
     return { success: true, message: 'TV_EPISODE_DOWNLOAD_STARTED' };
   }
@@ -138,7 +138,7 @@ export class LibraryResolver {
     @Args('jackettResult', { type: () => JackettInput })
     jackettResult: JackettInput
   ) {
-    await this.libraryService.downloadTVEpisode(episodeId, jackettResult, null);
+    await this.libraryService.downloadTVEpisode(episodeId, jackettResult, true, null);
     return { success: true, message: 'TV_EPISODE_DOWNLOAD_STARTED' };
   }
 

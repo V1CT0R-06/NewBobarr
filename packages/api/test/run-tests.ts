@@ -494,4 +494,55 @@ testEpisodeFilenameParsing();
 testTitleNormalization();
 testLibraryPathVisibilityRules();
 
-console.log('API tests passed');
+import { EntityManager } from 'typeorm';
+import { LibraryService } from '../src/modules/library/library.service';
+import { TransmissionService } from '../src/modules/transmission/transmission.service';
+
+async function testLiveReplacement() {
+  for (const method of ['downloadTVSeason', 'downloadTVEpisode', 'downloadMovie']) {
+    const events: string[] = [];
+    const current = { id: 21, torrentHash: 'old', resourceId: 7 };
+    const dao = {
+      update: async () => {},
+      findOneOrFail: async () => ({ state: DownloadableMediaState.DOWNLOADING }),
+      findOne: async () => current,
+      save: async (row: any) => {
+        if (row.torrentHash) {
+          assert.strictEqual(row.id, current.id);
+          events.push('saved ' + row.torrentHash);
+        }
+        return row;
+      },
+    };
+    const manager = Object.assign(Object.create(EntityManager.prototype), {
+      getCustomRepository: () => dao,
+    });
+    const logger = { info: () => {} };
+    const transmissionService = Object.assign(Object.create(TransmissionService.prototype), {
+      logger,
+      getTorrent: async () => ({}),
+      addURL: async (url: string) => {
+        if (url === 'bad') throw new Error('rejected');
+        return { hashString: url };
+      },
+      removeTorrentAndFiles: async (hash: string) => events.push('removed ' + hash),
+    });
+    const service = Object.assign(Object.create(LibraryService.prototype), {
+      logger, transmissionService,
+    });
+    const run = (downloadLink: string, manual = true) =>
+      service[method](7, { downloadLink, title: 'test' }, manual, manager);
+    await run('new', false);
+    await assert.rejects(run('bad'), /rejected/);
+    assert.deepStrictEqual(events, []);
+    await run('old');
+    assert.deepStrictEqual(events, ['saved old']);
+    await run('new');
+    assert.deepStrictEqual(events, ['saved old', 'saved new', 'removed old']);
+  }
+}
+
+testLiveReplacement().then(() => console.log('API tests passed')).catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
