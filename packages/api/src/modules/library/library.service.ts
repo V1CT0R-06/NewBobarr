@@ -53,7 +53,8 @@ export function shouldKeepExistingActiveDownload({
 }) {
   return (
     !replacementRequested &&
-    state === DownloadableMediaState.DOWNLOADING && transmissionTorrentExists
+    state === DownloadableMediaState.DOWNLOADING &&
+    transmissionTorrentExists
   );
 }
 
@@ -853,8 +854,8 @@ export class LibraryService {
     }[mediaType];
     if (
       previous &&
-      (await manager!.getCustomRepository<any>(mediaDAO).findOneOrFail(mediaId)).state ===
-        DownloadableMediaState.DOWNLOADING
+      (await manager!.getCustomRepository<any>(mediaDAO).findOneOrFail(mediaId))
+        .state === DownloadableMediaState.DOWNLOADING
     ) {
       await this.swapTorrent(previous, torrent, baseOpts.torrentType, manager!);
       return;
@@ -890,7 +891,13 @@ export class LibraryService {
     selection: JackettInput,
     manager: EntityManager
   ) {
-    await this.swapTorrent(previous, selection.downloadLink, 'url', manager, selection);
+    await this.swapTorrent(
+      previous,
+      selection.downloadLink,
+      'url',
+      manager,
+      selection
+    );
   }
 
   private async swapTorrent(
@@ -1070,8 +1077,9 @@ export class LibraryService {
       return null;
     }
 
-    const transmissionTorrent = await this.transmissionService
-      .getTorrent(torrent.torrentHash);
+    const transmissionTorrent = await this.transmissionService.getTorrent(
+      torrent.torrentHash
+    );
 
     if (!transmissionTorrent && !torrent.completed) {
       await torrentDAO.remove(torrent);

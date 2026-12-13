@@ -1,4 +1,7 @@
 import assert from 'assert';
+import { EntityManager } from 'typeorm';
+
+import { TransmissionService } from '../src/modules/transmission/transmission.service';
 
 import { buildTVEpisodeFileRecord } from '../src/modules/jobs/processors/organize.processor';
 import { shouldContinueAutomaticMovieDownload } from '../src/modules/jobs/processors/download.processor';
@@ -8,6 +11,7 @@ import {
 } from '../src/modules/jobs/processors/refresh-torrent.processor';
 import { DownloadableMediaState } from '../src/app.dto';
 import {
+  LibraryService,
   buildTVEpisodeWithoutTMDBMetadata,
   isPostgresUniqueViolation,
   shouldKeepExistingActiveDownload,
@@ -147,7 +151,10 @@ testManualDownloadRetryKeepsActiveTorrent();
 function testDuplicateTrackedMovieDetection() {
   assert.strictEqual(isPostgresUniqueViolation({ code: '23505' }), true);
   assert.strictEqual(isPostgresUniqueViolation({ code: '23503' }), false);
-  assert.strictEqual(isPostgresUniqueViolation(new Error('network error')), false);
+  assert.strictEqual(
+    isPostgresUniqueViolation(new Error('network error')),
+    false
+  );
 }
 
 testDuplicateTrackedMovieDetection();
@@ -494,41 +501,49 @@ testEpisodeFilenameParsing();
 testTitleNormalization();
 testLibraryPathVisibilityRules();
 
-import { EntityManager } from 'typeorm';
-import { LibraryService } from '../src/modules/library/library.service';
-import { TransmissionService } from '../src/modules/transmission/transmission.service';
-
 async function testLiveReplacement() {
-  for (const method of ['downloadTVSeason', 'downloadTVEpisode', 'downloadMovie']) {
+  for (const method of [
+    'downloadTVSeason',
+    'downloadTVEpisode',
+    'downloadMovie',
+  ]) {
     const events: string[] = [];
     const current = { id: 21, torrentHash: 'old', resourceId: 7 };
     const dao = {
-      update: async () => {},
-      findOneOrFail: async () => ({ state: DownloadableMediaState.DOWNLOADING }),
-      findOne: async () => current,
-      save: async (row: any) => {
+      update: () => Promise.resolve(),
+      findOneOrFail: () =>
+        Promise.resolve({ state: DownloadableMediaState.DOWNLOADING }),
+      findOne: () => Promise.resolve(current),
+      save: (row: { id: number; torrentHash?: string }) => {
         if (row.torrentHash) {
           assert.strictEqual(row.id, current.id);
-          events.push('saved ' + row.torrentHash);
+          events.push(`saved ${row.torrentHash}`);
         }
-        return row;
+        return Promise.resolve(row);
       },
     };
     const manager = Object.assign(Object.create(EntityManager.prototype), {
       getCustomRepository: () => dao,
     });
     const logger = { info: () => {} };
-    const transmissionService = Object.assign(Object.create(TransmissionService.prototype), {
-      logger,
-      getTorrent: async () => ({}),
-      addURL: async (url: string) => {
-        if (url === 'bad') throw new Error('rejected');
-        return { hashString: url };
-      },
-      removeTorrentAndFiles: async (hash: string) => events.push('removed ' + hash),
-    });
+    const transmissionService = Object.assign(
+      Object.create(TransmissionService.prototype),
+      {
+        logger,
+        getTorrent: () => Promise.resolve({}),
+        addURL: (url: string) => {
+          if (url === 'bad') return Promise.reject(new Error('rejected'));
+          return Promise.resolve({ hashString: url });
+        },
+        removeTorrentAndFiles: (hash: string) => {
+          events.push(`removed ${hash}`);
+          return Promise.resolve();
+        },
+      }
+    );
     const service = Object.assign(Object.create(LibraryService.prototype), {
-      logger, transmissionService,
+      logger,
+      transmissionService,
     });
     const run = (downloadLink: string, manual = true) =>
       service[method](7, { downloadLink, title: 'test' }, manual, manager);
@@ -542,7 +557,9 @@ async function testLiveReplacement() {
   }
 }
 
-testLiveReplacement().then(() => console.log('API tests passed')).catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+testLiveReplacement()
+  .then(() => process.stdout.write('API tests passed\n'))
+  .catch((error) => {
+    process.stderr.write(`${error.stack || error}\n`);
+    process.exitCode = 1;
+  });
